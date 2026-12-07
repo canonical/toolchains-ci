@@ -11,13 +11,13 @@ jobs:
       fail-fast: false
       matrix:
         ubuntu-version:
+          - "27.04:tenacious"
+          - "26.10:stonking"
           - "26.04:resolute"
           - "24.04:noble"
         dotnet-git-ref:
           - "release/11.0.1xx"
           - "release/10.0.1xx"
-          - "v9.0.124"
-          - "v8.0.134"
     defaults:
       run:
         shell: bash
@@ -34,27 +34,13 @@ jobs:
           repository: canonical/dotnet-source-build
           path: dotnet-source-build
 
-      - name: Checkout dotnet/dotnet for version detection (.NET 9+)
-        if: ${{ !startsWith(matrix.dotnet-git-ref, 'v8.') }}
+      - name: Checkout dotnet/dotnet for version detection
         uses: actions/checkout@v6
         with:
           repository: dotnet/dotnet
           ref: ${{ matrix.dotnet-git-ref }}
           sparse-checkout: |
             src/sdk/eng/Versions.props
-            src/runtime/eng/Versions.props
-          sparse-checkout-cone-mode: false
-          fetch-depth: 1
-          path: dotnet-dotnet
-
-      - name: Checkout dotnet/dotnet for version detection (.NET 8)
-        if: ${{ startsWith(matrix.dotnet-git-ref, 'v8.') }}
-        uses: actions/checkout@v6
-        with:
-          repository: dotnet/dotnet
-          ref: ${{ matrix.dotnet-git-ref }}
-          sparse-checkout: |
-            src/installer/eng/Versions.props
             src/runtime/eng/Versions.props
           sparse-checkout-cone-mode: false
           fetch-depth: 1
@@ -97,10 +83,9 @@ jobs:
           echo "ubuntu-version=${UBUNTU_VERSION}" >> "$GITHUB_OUTPUT"
           echo "ubuntu-release=${UBUNTU_RELEASE}" >> "$GITHUB_OUTPUT"
 
-          # Transform the git ref (e.g. "release/10.0.1xx" or "v9.0.124") into a flamenco source name (e.g. "dotnet10").
+          # Transform the branch name (e.g. "release/10.0.1xx") into a flamenco source name (e.g. "dotnet10").
           DOTNET_SOURCE_PKG_NAME=${{ matrix.dotnet-git-ref }}
           DOTNET_SOURCE_PKG_NAME=${DOTNET_SOURCE_PKG_NAME#release/} # Remove "release/" prefix
-          DOTNET_SOURCE_PKG_NAME=${DOTNET_SOURCE_PKG_NAME#v} # Remove the tag's "v" prefix
           DOTNET_SOURCE_PKG_NAME=${DOTNET_SOURCE_PKG_NAME%%.*} # Remove everything after the first dot
           DOTNET_SOURCE_PKG_NAME="dotnet${DOTNET_SOURCE_PKG_NAME}"
           echo "Derived DOTNET_SOURCE_PKG_NAME: ${DOTNET_SOURCE_PKG_NAME}"
@@ -128,7 +113,11 @@ jobs:
           echo "Derived source-version: ${SOURCE_VERSION}"
           echo "Derived build-id: ${BUILD_ID}"
 
-          FULL_NEW_VERSION="${SOURCE_VERSION}-0ubuntu1~${UBUNTU_VERSION}.1"
+          # Devel series (e.g. tenacious) carries no ~X.Y.1 suffix; follow the changelog's convention.
+          VERSION_SUFFIX=""
+          [[ "${CHANGELOG_VERSION}" == *"~"* ]] && VERSION_SUFFIX="~${UBUNTU_VERSION}.1"
+          FULL_NEW_VERSION="${SOURCE_VERSION}-0ubuntu1${VERSION_SUFFIX}"
+          echo "full-new-version=${FULL_NEW_VERSION}" >> "$GITHUB_OUTPUT"
           if dpkg --compare-versions "${FULL_NEW_VERSION}" eq "${CHANGELOG_VERSION}"; then
             echo "Version ${SOURCE_VERSION} already at top of changelog, skipping update."
             echo "version-changed=false" >> "$GITHUB_OUTPUT"
@@ -145,7 +134,7 @@ jobs:
           DEBFULLNAME: Ubuntu Toolchains CI
           DEBEMAIL: noreply@canonical.com
         run: |
-          NEW_VERSION="${{ steps.derive-versions.outputs.source-version }}-0ubuntu1~${{ steps.derive-versions.outputs.ubuntu-version }}.1"
+          NEW_VERSION="${{ steps.derive-versions.outputs.full-new-version }}"
           dch \
             --changelog dotnet-source-build/src/changelog.${{ steps.derive-versions.outputs.source-pkg-name }}.${{ steps.derive-versions.outputs.ubuntu-release }} \
             --newversion "${NEW_VERSION}" \
@@ -209,13 +198,13 @@ jobs:
       fail-fast: false
       matrix:
         ubuntu-release:
+          - "tenacious"
+          - "stonking"
           - "resolute"
           - "noble"
         dotnet-source-packages:
           - "dotnet11"
           - "dotnet10"
-          - "dotnet9"
-          - "dotnet8"
     defaults:
       run:
         shell: bash
@@ -232,7 +221,7 @@ jobs:
       - name: Setup build prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y sbuild ubuntu-dev-tools tree
+          sudo apt-get install -y sbuild ubuntu-dev-tools tree curl
 
           # Create $HOME/.mk-sbuild.rc file
           echo "Creating ${HOME}/.mk-sbuild.rc with schroot configuration for sbuild."
@@ -269,9 +258,16 @@ jobs:
 
       - name: Build source package
         run: |
+          PPA=http://ppa.launchpadcontent.net/dotnet/backports/ubuntu
+          EXTRA_REPO=""
+          if curl -fsI "${PPA}/dists/${{ matrix.ubuntu-release }}/Release" >/dev/null; then
+            EXTRA_REPO="--extra-repository='deb [trusted=yes] ${PPA} ${{ matrix.ubuntu-release }} main'"
+          else
+            echo "::notice::dotnet/backports PPA has no ${{ matrix.ubuntu-release }} dist; building without it."
+          fi
           sg sbuild -c \
             "sbuild \
-            --extra-repository='deb [trusted=yes] http://ppa.launchpadcontent.net/dotnet/backports/ubuntu ${{ matrix.ubuntu-release }} main' \
+            ${EXTRA_REPO} \
             --verbose --dist=${{ matrix.ubuntu-release }} ${{ github.workspace }}/${{ matrix.dotnet-source-packages }}_*.dsc"
 
       - name: List generated files
@@ -295,13 +291,13 @@ jobs:
       fail-fast: false
       matrix:
         ubuntu-release:
+          - "tenacious"
+          - "stonking"
           - "resolute"
           - "noble"
         dotnet-source-packages:
           - "dotnet11"
           - "dotnet10"
-          - "dotnet9"
-          - "dotnet8"
     defaults:
       run:
         shell: bash
